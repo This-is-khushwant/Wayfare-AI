@@ -4,12 +4,14 @@ app/config.py
 app/errors.py
 app/main.py
 app/agent/__init__.py
+app/agent/booking.py
 app/agent/clarification.py
 app/agent/extraction.py
 app/agent/normalize.py
 app/agent/responses.py
 app/agent/schemas.py
 app/agent/state.py
+app/agent/workflow.py
 app/api/__init__.py
 app/api/debug_routes.py
 app/api/deps.py
@@ -45,6 +47,7 @@ tests/test_clarification.py
 tests/test_concurrency.py
 tests/test_contracts.py
 tests/test_conversation_service.py
+tests/test_database_phase6.py
 tests/test_dates.py
 tests/test_debug_api.py
 tests/test_debug_tools_api.py
@@ -64,6 +67,7 @@ tests/test_settings_isolation.py
 tests/test_state_and_repository.py
 tests/test_travel_model.py
 tests/test_validation.py
+tests/test_workflow.py
 travel_agent_backend.egg-info/PKG-INFO
 travel_agent_backend.egg-info/SOURCES.txt
 travel_agent_backend.egg-info/dependency_links.txt

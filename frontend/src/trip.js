@@ -8,7 +8,7 @@ export const modes = {
 
 export const stages = ['Trip details', 'Choose an option', 'Passenger details', 'Review & confirm', 'Booking complete'];
 export const stageIndex = {
-  awaiting_selection: 1, collecting_passengers: 2, awaiting_confirmation: 3, booking_pending: 3, booked: 4,
+  awaiting_selection: 1, collecting_passengers: 2, awaiting_confirmation: 3, booking_pending: 3, booking_conflict: 3, booked: 4,
 };
 
 export const suggestions = [
@@ -33,8 +33,9 @@ export function prettyClass(value) {
   return value.replaceAll('_', ' ').replace(/^ac\b/i, 'AC');
 }
 
-export function fromSession({ state }) {
+export function fromSession({ state, version }) {
   return {
+    version,
     session_id: state.session_id,
     workflow_status: state.workflow_status,
     travel_request: state.travel_request,
@@ -70,15 +71,18 @@ export function saveSession(id) {
 export function storedBookings() {
   try {
     const value = JSON.parse(localStorage.getItem(bookingsKey) || '[]');
-    return Array.isArray(value) ? value.filter((id) => typeof id === 'string' && /^BK[0-9A-F]{12}$/.test(id)) : [];
+    if (!Array.isArray(value)) return [];
+    return value.map((entry) => typeof entry === 'string' ? { id: entry } : entry)
+      .filter((entry) => typeof entry?.id === 'string' && /^BK[0-9A-F]{12}$/.test(entry.id));
   } catch {
     return [];
   }
 }
 
-export function saveBooking(id) {
+export function saveBooking(id, sessionId) {
   try {
-    localStorage.setItem(bookingsKey, JSON.stringify([id, ...storedBookings().filter((entry) => entry !== id)].slice(0, 12)));
+    const recent = storedBookings().filter((entry) => entry.id !== id);
+    localStorage.setItem(bookingsKey, JSON.stringify([{ id, sessionId }, ...recent].slice(0, 12)));
   } catch {
     // The booking remains retrievable by ID through the backend.
   }

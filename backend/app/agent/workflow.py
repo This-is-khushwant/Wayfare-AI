@@ -17,13 +17,13 @@ from app.agent.responses import compose_reply, describe_request, issue_notes
 from app.agent.schemas import Intent
 from app.agent.state import BookingSummary, ConversationState, WorkflowStatus as Status
 from app.db.repository import SessionRepository
-from app.domain.issues import FieldIssue
+from app.domain.issues import FieldIssue, IssueCode
 from app.domain.merge import merge_travel_request
 from app.domain.travel import TravelRequest
 from app.domain.validation import MANDATORY_FIELDS, missing_fields, validate_request
-from app.errors import ToolExecutionError, ToolTimeoutError, ToolUnavailableError
+from app.errors import SessionConflictError, ToolExecutionError, ToolTimeoutError, ToolUnavailableError
 from app.mcp_client import TravelToolClient
-from app.mcp_servers.contracts import BOOKING_ID_RE, Booking, PassengerDetail, TravelOption
+from app.mcp_servers.contracts import BOOKING_ID_RE, Booking, ErrorCode, PassengerDetail, TravelOption
 
 TOOL_ERRORS = (ToolExecutionError, ToolTimeoutError, ToolUnavailableError)
 SEARCH_COMMANDS = {"search again", "retry search", "refresh options"}
@@ -33,6 +33,7 @@ class TurnState(TypedDict):
     state: ConversationState
     message: str
     version: int | None
+    expected_version: NotRequired[int | None]
     reply: NotRequired[str]
     extraction: NotRequired[ExtractionResult]
     action: NotRequired[str]
@@ -74,6 +75,15 @@ def route_message(turn: TurnState) -> dict:
             "action": END, "save": False,
             "reply": "The booking is awaiting a provider result. Reply “Retry booking” to recover the same booking.",
         }
+    booking_id = command.removeprefix("booking status ").upper()
+    if BOOKING_ID_RE.fullmatch(booking_id) or command in {"booking status", "check booking status"}:
+        return {"action": "status", "selection": booking_id}
+    if status is Status.BOOKED:
+        reply = _booking_message(state.booking_confirmation) if state.booking_confirmation else "This trip is booked."
+        return {"action": END, "save": False, "reply": f"{reply} Start a new trip to make another booking."}
+    if status is Status.BOOKING_CONFLICT:
+        return {"action": END, "save": False,
+                "reply": state.error_message or "This session already holds a ticket. Start a new trip."}
     if command in CONFIRM:
         if status is Status.AWAITING_CONFIRMATION:
             return {"action": "authorize"}
@@ -101,9 +111,6 @@ def route_message(turn: TurnState) -> dict:
     reference = selection_reference(command, allow_bare=status is Status.AWAITING_SELECTION)
     if reference is not None:
         return {"action": "select", "selection": reference}
-    booking_id = command.removeprefix("booking status ").upper()
-    if BOOKING_ID_RE.fullmatch(booking_id) or command in {"booking status", "check booking status"}:
-        return {"action": "status", "selection": booking_id}
     if command in SEARCH_COMMANDS:
         return {"action": "validate", "retry_search": True, "extraction": ExtractionResult(
             intent=Intent.UPDATE_TRAVEL_REQUEST, updates=TravelRequest(), issues=[],
@@ -146,11 +153,15 @@ def validate_trip(turn: TurnState, runtime: Runtime[TurnContext]) -> dict:
     extraction = turn["extraction"]
     context = runtime.context
     assert context is not None
-    current = state.travel_request
-    if state.workflow_status is Status.BOOKED and extraction.intent is Intent.NEW_TRAVEL_REQUEST:
-        current = TravelRequest()
-    merge = merge_travel_request(current, extraction.updates, extraction.cleared)
-    blocking, optional = _split_issues([*extraction.issues, *validate_request(merge.request, context.now.date())])
+    merge = merge_travel_request(state.travel_request, extraction.updates, extraction.cleared)
+    # An invalid correction leaves the last valid value in the checkpoint. It cannot
+    # become bookable again simply because a later message mentions another field.
+    addressed = set(extraction.updates.model_dump(exclude_defaults=True)) | set(extraction.cleared)
+    outstanding = [issue for issue in state.issues if issue.field in MANDATORY_FIELDS
+                   and issue.field not in addressed and issue.code is not IssueCode.SAME_ORIGIN_DESTINATION]
+    blocking, optional = _split_issues([
+        *extraction.issues, *merge.issues, *validate_request(merge.request, context.now.date()), *outstanding,
+    ])
     missing = missing_fields(merge.request)
     question = plan_question(missing, blocking, state.ask_counts)
     changed = merge.request != state.travel_request
@@ -272,6 +283,8 @@ def authorize(turn: TurnState, runtime: Runtime[TurnContext]) -> dict:
     """Claim the exact review before executing the external side effect."""
     context = runtime.context
     assert context is not None
+    if turn.get("expected_version") != turn["version"] or turn["version"] is None:
+        raise SessionConflictError("Review the current trip and send its version as expected_version to confirm.")
     pending = turn["state"].model_copy(update={
         "user_message": turn["message"], "intent": Intent.CONFIRM_BOOKING, "workflow_status": Status.BOOKING_PENDING,
     })
@@ -293,16 +306,23 @@ def book(turn: TurnState, runtime: Runtime[TurnContext]) -> dict:
         response = None
     if response is not None and not response.ok:
         assert response.error is not None
-        problem = f"{response.error.message} Reply “Search again” for available options."
-        updated = _clear_selection(state, search_results=[], workflow_status=Status.SEARCH_FAILED, error_message=problem)
+        if response.error.code is ErrorCode.SESSION_ALREADY_BOOKED:
+            status = Status.BOOKING_CONFLICT
+            problem = f"{response.error.message} Look it up in My bookings. Start a new trip for a different booking."
+        else:
+            status = Status.SEARCH_FAILED
+            problem = f"{response.error.message} Reply “Search again” for available options."
+        updated = _clear_selection(state, search_results=[], workflow_status=status, error_message=problem)
         return {"state": updated, "reply": problem}
     booking = response.booking if response else None
     safe_match = (
         booking is not None and booking.session_id == state.session_id
-        and booking.option_id == booking.option.option_id == summary.option.option_id
-        and (response.duplicate or (
-            booking.passengers == summary.passengers and booking.total_fare == summary.total_fare
-        ))
+        and booking.option_id == summary.option.option_id
+        and booking.passengers == summary.passengers and booking.total_fare == summary.total_fare
+        and booking.fare_per_passenger == summary.option.fare_per_passenger
+        and booking.option.model_dump(exclude={"seats_available", "total_fare"})
+        == summary.option.model_dump(exclude={"seats_available", "total_fare"})
+        and booking.option.total_fare in (None, summary.total_fare)
     )
     if not safe_match:
         return {"reply": "The provider did not verify the booking outcome. Reply “Retry booking” to recover it.",

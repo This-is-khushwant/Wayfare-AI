@@ -11,10 +11,10 @@ test('chat submits backend commands and returns structured results', async (t) =
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     assert.equal(path, '/api/chat');
     assert.equal(options.method, 'POST');
-    assert.deepEqual(JSON.parse(options.body), { session_id: 'demo', message: 'Confirm booking' });
+    assert.deepEqual(JSON.parse(options.body), { session_id: 'demo', message: 'Confirm booking', expected_version: 4 });
     return json(data);
   });
-  assert.deepEqual(await api.chat('demo', 'Confirm booking'), data);
+  assert.deepEqual(await api.chat('demo', 'Confirm booking', undefined, 4), data);
 });
 
 test('session failures preserve the backend error code and status', async (t) => {

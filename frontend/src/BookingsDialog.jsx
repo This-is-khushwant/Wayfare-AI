@@ -32,7 +32,8 @@ export default function BookingsDialog({ onClose }) {
     setId(normalized);
     setBusy(true);
     try {
-      setBooking(await api.booking(normalized, controller.signal));
+      const saved = recent.find((entry) => entry.id === normalized);
+      setBooking(await api.booking(normalized, controller.signal, saved?.sessionId));
     } catch (error) {
       if (!controller.signal.aborted) setError(error.message);
     } finally {
@@ -57,7 +58,7 @@ export default function BookingsDialog({ onClose }) {
       {busy && <p role="status">Looking up your booking…</p>}
       {booking && <ConfirmedBooking booking={booking} />}
       {!booking && recent.length > 0 && (
-        <div className="recent"><h3>Recently confirmed on this browser</h3>{recent.map((key) => <button type="button" className="button button-quiet recent-booking" key={key} onClick={() => lookup(key)} disabled={busy}><Ticket size={15} />{key}<ArrowRight size={15} /></button>)}</div>
+        <div className="recent"><h3>Recently confirmed on this browser</h3>{recent.map(({ id }) => <button type="button" className="button button-quiet recent-booking" key={id} onClick={() => lookup(id)} disabled={busy}><Ticket size={15} />{id}<ArrowRight size={15} /></button>)}</div>
       )}
     </dialog>
   );

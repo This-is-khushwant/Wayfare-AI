@@ -51,6 +51,7 @@ def test_unknown_extra_fields_from_a_provider_are_ignored_not_trusted():
     dict(option_id="not-an-id"), dict(option_id="TRN-JAI-DEL-20261124-00"), dict(option_id="XXX-JAI-DEL-20261124-00-SL"),
     dict(fare_per_passenger=0), dict(fare_per_passenger=-5), dict(fare_per_passenger=1e9), dict(seats_available=-1),
     dict(arrival_day_offset=9), dict(duration_minutes=0), dict(travel_class="luxury"), dict(mode="teleport"), dict(currency="USD"),
+    dict(arrival_time="10:30+05:30"), dict(departure_time="05:30Z"), dict(total_fare=float("inf")),
 ])
 def test_option_rejects_invalid_values(bad):
     with pytest.raises(ValidationError):

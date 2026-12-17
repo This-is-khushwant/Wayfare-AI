@@ -72,6 +72,13 @@ def test_first_special_requirement_counts_as_added():
     assert r.added == ["special_requirements"]
 
 
+def test_requirement_limit_across_turns_preserves_the_saved_list_and_other_updates():
+    saved = [f"Request {i}" for i in range(10)]
+    r = merge_travel_request(req(special_requirements=saved), TravelRequest(budget=2500, special_requirements=["Meal"]))
+    assert r.request.special_requirements == saved and r.request.budget == 2500
+    assert [issue.field for issue in r.issues] == ["special_requirements"]
+
+
 def test_class_dropped_when_mode_changes_and_it_no_longer_applies():
     cur = req(transport_mode="flight", travel_class="business")
     r = merge_travel_request(cur, TravelRequest(transport_mode="train"))

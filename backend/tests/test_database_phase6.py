@@ -68,7 +68,8 @@ def test_booking_write_failure_rolls_back_and_can_be_recovered_without_another_b
 
     with monkeypatch.context() as patch:
         patch.setattr(SessionRepository, "_save_records", fail_booking_write)
-        result = client.post("/api/chat", json={"session_id": "phase6", "message": "Confirm booking"})
+        result = client.post("/api/chat", json={"session_id": "phase6", "message": "Confirm booking",
+                                                "expected_version": 1})
     assert result.status_code == 503
     with app.state.database.session() as session:
         assert SessionRepository(session).get("phase6").state.workflow_status is WorkflowStatus.BOOKING_PENDING
@@ -138,3 +139,26 @@ def test_provider_only_booking_remains_retrievable(app, client, tools, reviewed_
     response = client.get(f"/api/bookings/{booking.booking_id}")
     assert response.status_code == 200
     assert response.json()["booking_reference"] == booking.booking_reference
+    assert "passengers" not in response.json() and "session_id" not in response.json()
+
+
+def test_legacy_reopened_session_uses_the_booked_itinerary(app, client, reviewed_trip, tools):
+    from app.errors import SessionConflictError
+
+    booking = tools.book_ticket(session_id="phase6", option_id=reviewed_trip.selected_option.option_id,
+                                passengers=reviewed_trip.passenger_details, user_confirmed=True).booking
+    confirmed = reviewed_trip.model_copy(update={"booking_confirmation": booking, "workflow_status": WorkflowStatus.BOOKED})
+    reopened = ConversationState(session_id="phase6", travel_request=TravelRequest(destination="Mumbai"))
+    with app.state.database.session() as session:
+        repo = SessionRepository(session)
+        repo.save(confirmed, expected_version=None)
+        # A checkpoint written by the old workflow after the ticket had already been recorded.
+        row = session.get(SessionRow, "phase6")
+        row.state_json, row.workflow_status = reopened.model_dump_json(), reopened.workflow_status.value
+        session.commit()
+        with pytest.raises(SessionConflictError):
+            repo.save(reopened, expected_version=1)
+    snapshot = client.get("/api/session/phase6").json()
+    assert snapshot["workflow_status"] == "booked" and snapshot["state"]["travel_request"]["destination"] == "Delhi"
+    result = client.post("/api/chat", json={"session_id": "phase6", "message": "Search again"}).json()
+    assert result["booking_confirmation"]["booking_id"] == booking.booking_id and result["version"] == 1

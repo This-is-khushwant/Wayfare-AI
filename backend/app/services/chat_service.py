@@ -38,7 +38,7 @@ def generate_reply(llm: BaseChatModel, user_message: str) -> str:
     try:
         result = llm.invoke([SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=user_message)])
     except Exception as exc:
-        logger.exception("LLM call failed")
+        logger.warning("LLM call failed (%s)", type(exc).__name__)
         raise translate_llm_exception(exc) from exc
 
     text = _text_of(result.content).strip()

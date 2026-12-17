@@ -49,7 +49,8 @@ def test_unknown_and_ambiguous_places_carry_candidates(client, app, tools):
 def test_request_validation(client, app, tools):
     app.dependency_overrides[get_travel_tools] = lambda: tools
     for bad in (dict(passenger_count=0), dict(passenger_count=10), dict(travel_date="tomorrow"), dict(transport_mode="teleport"),
-                dict(travel_class="luxury"), dict(budget=0), dict(origin="x" * 81)):
+                dict(travel_class="luxury"), dict(budget=0), dict(budget=10_000_001), dict(origin="x" * 81),
+                dict(origin="123"), dict(arrival_deadline="09:00+02:00")):
         r = search(client, **bad)
         assert r.status_code == 422 and r.json()["error"] == "validation_error", bad
 
@@ -64,7 +65,18 @@ def test_trip_and_booking_lookups(client, app, tools):
     made = tools.book_ticket(session_id="s", option_id=option["option_id"], passengers=[PassengerDetail(name="Asha", age=30)], user_confirmed=True)
     found = client.get(f"/api/debug/tools/booking/{made.booking.booking_id}").json()
     assert found["ok"] and found["booking"]["booking_reference"] == made.booking.booking_reference
+    assert "passengers" not in found["booking"] and "session_id" not in found["booking"]
     assert client.get("/api/debug/tools/booking/BK000000000000").json()["error"]["code"] == "booking_not_found"
+
+
+def test_ground_transport_respects_same_day_arrival_deadline(client, app, tools):
+    app.dependency_overrides[get_travel_tools] = lambda: tools
+    for mode in ("train", "bus"):
+        options = search(client, transport_mode=mode).json()["options"]
+        deadline = options[0]["arrival_time"]
+        expected = [o for o in options if o["arrival_day_offset"] == 0 and o["arrival_time"] <= deadline]
+        assert len(expected) < len(options)
+        assert search(client, transport_mode=mode, arrival_deadline=deadline).json()["options"] == expected
 
 
 def test_malformed_ids_in_the_url_are_rejected(client, app, tools):

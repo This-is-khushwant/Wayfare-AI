@@ -2,7 +2,7 @@
 
 Guarantees, even with several server processes sharing one file:
  - Atomic seat check + insert (BEGIN IMMEDIATE), so seats can never be oversold.
- - Idempotency on (session_id, option_id): repeating a booking returns the original instead of booking twice.
+ - One booking per session. An exact retry returns the original ticket, including after departure.
 """
 import secrets
 import sqlite3
@@ -23,6 +23,10 @@ class SeatsUnavailable(Exception):
 
 
 class ServiceDeparted(Exception):
+    pass
+
+
+class SessionAlreadyBooked(Exception):
     pass
 
 
@@ -56,8 +60,12 @@ class BookingStore:
             row = self._conn.execute("SELECT booking_json FROM bookings WHERE booking_id = ?", (booking_id,)).fetchone()
         return Booking.model_validate_json(row[0]) if row else None
 
-    def _find(self, session_id: str, option_id: str) -> Booking | None:
-        row = self._conn.execute("SELECT booking_json FROM bookings WHERE session_id = ? AND option_id = ?", (session_id, option_id)).fetchone()
+    def _session_booking(self, session_id: str, option_id: str) -> Booking | None:
+        # A legacy session may hold several tickets. Prefer its exact option on recovery.
+        row = self._conn.execute(
+            "SELECT booking_json FROM bookings WHERE session_id = ? ORDER BY (option_id = ?) DESC, rowid DESC LIMIT 1",
+            (session_id, option_id),
+        ).fetchone()
         return Booking.model_validate_json(row[0]) if row else None
 
     def book(self, *, session_id: str, offer: Offer, passengers: list[PassengerDetail], now: datetime) -> tuple[Booking, bool]:
@@ -66,8 +74,10 @@ class BookingStore:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")  # takes the write lock now, across processes too
             try:
-                existing = self._find(session_id, option.option_id)
+                existing = self._session_booking(session_id, option.option_id)
                 if existing is not None:
+                    if existing.option_id != option.option_id or existing.passengers != passengers:
+                        raise SessionAlreadyBooked(f"This session already holds ticket {existing.booking_id}.")
                     self._conn.execute("COMMIT")
                     return existing, True
 

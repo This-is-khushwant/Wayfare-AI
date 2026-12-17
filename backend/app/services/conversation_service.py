@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from app.agent.state import ConversationState
 from app.agent.workflow import TurnContext, workflow
 from app.db.repository import SessionRepository
+from app.errors import SessionConflictError
 from app.mcp_client import TravelToolClient
 
 
@@ -30,11 +31,14 @@ class ConversationService:
         self._clock = clock
         self._tools = tools
 
-    def handle_message(self, session_id: str, message: str) -> TurnResult:
+    def handle_message(self, session_id: str, message: str, expected_version: int | None = None) -> TurnResult:
         stored = self._repo.get(session_id)
+        if expected_version is not None and expected_version != (stored.version if stored else 0):
+            raise SessionConflictError("This trip has changed. Refresh it to see the current details before continuing.")
         state = stored.state if stored else ConversationState(session_id=session_id)
         result = workflow.invoke(
-            {"state": state, "message": message, "version": stored.version if stored else None},
+            {"state": state, "message": message, "version": stored.version if stored else None,
+             "expected_version": expected_version},
             context=TurnContext(self._make_llm, self._tools, self._repo, self._clock()),
         )
         state, version = result["state"], result["version"]

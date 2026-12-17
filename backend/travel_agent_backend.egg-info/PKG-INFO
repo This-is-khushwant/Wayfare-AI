@@ -10,6 +10,10 @@ Requires-Dist: pydantic-settings>=2.3
 Requires-Dist: langchain>=1.0
 Requires-Dist: langchain-google-genai>=4.5
 Requires-Dist: langgraph>=1.0
+Requires-Dist: langgraph-sdk>=0.4.17
+Requires-Dist: langsmith>=0.16.12
+Requires-Dist: mcp>=2.3
+Requires-Dist: anyio>=4
 Requires-Dist: tzdata>=2024.1
 Requires-Dist: sqlalchemy>=2.0
 Provides-Extra: openai

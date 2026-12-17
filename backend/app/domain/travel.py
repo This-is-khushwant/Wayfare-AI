@@ -85,7 +85,7 @@ class TravelRequest(BaseModel):
     transport_mode: TransportMode | None = None
     passenger_count: int | None = Field(default=None, ge=1, le=MAX_PASSENGERS)
     departure_time_preference: DepartureTimePreference | None = None
-    arrival_deadline: time | None = None  # latest acceptable arrival, time of day
+    arrival_deadline: time | None = None  # latest acceptable same-day arrival in local time
     travel_class: TravelClass | None = None
     budget: float | None = Field(default=None, gt=0, le=MAX_BUDGET)
     seat_preference: SeatPreference | None = None
@@ -95,6 +95,13 @@ class TravelRequest(BaseModel):
     @classmethod
     def _validate_place(cls, v: str | None) -> str | None:
         return None if v is None else _clean_place(v)
+
+    @field_validator("arrival_deadline")
+    @classmethod
+    def _local_time(cls, v: time | None) -> time | None:
+        if v is not None and v.tzinfo is not None:
+            raise ValueError("provide the local arrival time without a UTC offset")
+        return v
 
     @field_validator("special_requirements")
     @classmethod

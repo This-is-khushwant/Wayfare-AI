@@ -31,7 +31,7 @@ from pydantic import BaseModel, ValidationError
 from app.domain.travel import DepartureTimePreference, TransportMode, TravelClass, TravelRequest
 from app.domain.validation import missing_fields
 from app.errors import ToolExecutionError, ToolResponseError, ToolTimeoutError, ToolUnavailableError
-from app.mcp_servers.contracts import BookingResponse, OptionResponse, PassengerDetail, SearchResponse, clean_text
+from app.mcp_servers.contracts import BookingResponse, OptionResponse, PassengerDetail, SearchResponse
 
 logger = logging.getLogger(__name__)
 
@@ -214,8 +214,7 @@ class TravelToolClient(AbstractContextManager["TravelToolClient"]):
     @staticmethod
     def _unwrap(tool: str, result: Any) -> dict[str, Any]:
         if result.is_error:
-            text = clean_text(" ".join(getattr(c, "text", "") for c in result.content), 200)
-            logger.warning("tool %s returned an error result: %s", tool, text)
+            logger.warning("tool %s returned an error result", tool)
             raise ToolExecutionError("The travel tool server rejected the request.")
         if not isinstance(result.structured_content, dict):
             raise ToolResponseError("The travel tool server did not return structured data.")
@@ -226,7 +225,7 @@ class TravelToolClient(AbstractContextManager["TravelToolClient"]):
         try:
             return model.model_validate(data)
         except ValidationError as exc:
-            logger.warning("tool %s returned data that breaks the contract: %s", tool, clean_text(str(exc), 300))
+            logger.warning("tool %s returned data with %d validation errors", tool, exc.error_count())
             raise ToolResponseError("The travel tool server returned data in an unexpected format.") from None
 
     # ------------------------------------------------------------------ the six tools
@@ -290,15 +289,23 @@ class TravelToolClient(AbstractContextManager["TravelToolClient"]):
             passenger_count=req.passenger_count, departure_time_preference=req.departure_time_preference, budget=req.budget,
         )
         if req.transport_mode is TransportMode.TRAIN:
-            return self.search_trains(**common, travel_class=req.travel_class)
-        if req.transport_mode is TransportMode.FLIGHT:
+            response = self.search_trains(**common, travel_class=req.travel_class)
+        elif req.transport_mode is TransportMode.FLIGHT:
             response = self.search_flights(**common, arrival_deadline=req.arrival_deadline)
         else:
             response = self.search_buses(**common)
-        # The flight and bus tools take no class argument (per the tool spec), so a class preference is applied here.
-        if req.travel_class is not None and response.ok:
-            response = response.model_copy(update={"options": [o for o in response.options if o.travel_class is req.travel_class]})
-        return response
+        if not response.ok:
+            return response
+        # Some tools only accept a subset of the preferences in a travel request.
+        options = [
+            option for option in response.options
+            if (req.travel_class is None or option.travel_class is req.travel_class)
+            and (req.arrival_deadline is None or (
+                option.arrival_day_offset == 0 and option.arrival_time <= req.arrival_deadline
+            ))
+            and (req.budget is None or option.fare_per_passenger <= req.budget)
+        ]
+        return response.model_copy(update={"options": options})
 
 
 def _to_json_args(args: dict[str, Any]) -> dict[str, Any]:

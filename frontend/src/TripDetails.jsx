@@ -135,7 +135,7 @@ export function ConfirmedBooking({ booking }) {
         <div><dt>Booking ID</dt><dd>{booking.booking_id}</dd></div>
         <div><dt>Total fare</dt><dd>{money.format(booking.total_fare)}</dd></div>
       </dl>
-      <ul className="passenger-list">{booking.passengers.map((passenger, i) => <li key={i}>{passenger.name}, {passenger.age}</li>)}</ul>
+      {booking.passengers && <ul className="passenger-list">{booking.passengers.map((passenger, i) => <li key={i}>{passenger.name}, {passenger.age}</li>)}</ul>}
       <CopyButton value={booking.booking_id}>Copy booking ID</CopyButton>
     </article>
   );

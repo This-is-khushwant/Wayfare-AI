@@ -45,6 +45,7 @@ class ErrorCode(StrEnum):
     OPTION_NOT_FOUND = "option_not_found"
     NOT_CONFIRMED = "not_confirmed"
     INSUFFICIENT_SEATS = "insufficient_seats"
+    SESSION_ALREADY_BOOKED = "session_already_booked"
     BOOKING_NOT_FOUND = "booking_not_found"
 
 
@@ -57,7 +58,7 @@ class ToolError(BaseModel):
 class TravelOption(BaseModel):
     """One bookable product: a specific service in a specific class on a specific date."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", allow_inf_nan=False)
 
     option_id: str
     mode: TransportMode
@@ -78,6 +79,13 @@ class TravelOption(BaseModel):
     seats_available: int = Field(ge=0, le=10_000)
     is_mock: bool = True
 
+    @field_validator("departure_time", "arrival_time")
+    @classmethod
+    def _local_time(cls, v: time) -> time:
+        if v.tzinfo is not None:
+            raise ValueError("service times must be local times without a UTC offset")
+        return v
+
     @field_validator("option_id")
     @classmethod
     def _option_id_format(cls, v: str) -> str:
@@ -96,7 +104,7 @@ class PassengerDetail(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=60)
-    age: int = Field(ge=0, le=120)
+    age: int = Field(ge=0, le=120, strict=True)
     gender: Literal["male", "female", "other"] | None = None
 
     @field_validator("name")
@@ -112,15 +120,13 @@ class BookingStatus(StrEnum):
     CONFIRMED = "confirmed"
 
 
-class Booking(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+class TicketDetails(BaseModel):
+    model_config = ConfigDict(extra="ignore", allow_inf_nan=False)
 
     booking_id: str
     booking_reference: str
-    session_id: str
     option_id: str
     status: BookingStatus
-    passengers: list[PassengerDetail] = Field(min_length=1, max_length=MAX_PASSENGERS)
     fare_per_passenger: float = Field(gt=0)
     total_fare: float = Field(gt=0)
     currency: Literal["INR"] = "INR"
@@ -140,6 +146,11 @@ class Booking(BaseModel):
         if not BOOKING_REFERENCE_RE.fullmatch(v):
             raise ValueError("malformed booking_reference")
         return v
+
+
+class Booking(TicketDetails):
+    session_id: str
+    passengers: list[PassengerDetail] = Field(min_length=1, max_length=MAX_PASSENGERS)
 
     @field_validator("session_id")
     @classmethod
@@ -199,6 +210,6 @@ class BookingResponse(_Response):
 
     @model_validator(mode="after")
     def _booking_present_when_ok(self):
-        if self.ok and self.booking is None:
-            raise ValueError("ok response without a booking")
+        if self.ok != (self.booking is not None) or (self.duplicate and not self.ok):
+            raise ValueError("booking outcome and payload disagree")
         return self

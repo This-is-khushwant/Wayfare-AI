@@ -31,7 +31,7 @@ from app.domain.travel import (
     TravelClass,
 )
 from app.domain.validation import CLASSES_BY_MODE
-from app.mcp_servers.bookings import BookingStore, SeatsUnavailable, ServiceDeparted
+from app.mcp_servers.bookings import BookingStore, SeatsUnavailable, ServiceDeparted, SessionAlreadyBooked
 from app.mcp_servers.contracts import (
     BOOKING_ID_RE,
     OPTION_ID_RE,
@@ -235,7 +235,7 @@ def create_server(*, store: BookingStore | None = None, now_fn: Callable[[], dat
         session_id: str, option_id: str, passenger_details: list[dict[str, Any]], user_confirmed: StrictBool = False
     ) -> BookingResponse:
         """Book an option (simulated). user_confirmed MUST be exactly true, meaning the end user explicitly agreed
-        to this booking. Idempotent per (session_id, option_id): repeating returns the original booking with
+        to this booking. Each session can book once. Repeating the same option and passengers returns the booking with
         duplicate=true. passenger_details: [{name, age, gender?}], mock data only."""
         # The confirmation gate comes first: without it nothing else is evaluated and nothing can change.
         if user_confirmed is not True:
@@ -257,10 +257,15 @@ def create_server(*, store: BookingStore | None = None, now_fn: Callable[[], dat
         offer = inventory.get_offer(option_id)
         if offer is None:
             return BookingResponse.failure(ErrorCode.OPTION_NOT_FOUND, "No such travel option.")
+        now = now_fn()
+        if offer.option.travel_date > latest_bookable_date(now):
+            return BookingResponse.failure(ErrorCode.INVALID_INPUT, "Bookings open up to 365 days before travel.")
         try:
-            booking, duplicate = store.book(session_id=session_id, offer=offer, passengers=passengers, now=now_fn())
+            booking, duplicate = store.book(session_id=session_id, offer=offer, passengers=passengers, now=now)
         except ServiceDeparted:
             return BookingResponse.failure(ErrorCode.INVALID_INPUT, "This service has already departed.")
+        except SessionAlreadyBooked as exc:
+            return BookingResponse.failure(ErrorCode.SESSION_ALREADY_BOOKED, str(exc))
         except SeatsUnavailable as exc:
             return BookingResponse.failure(ErrorCode.INSUFFICIENT_SEATS, f"Only {exc.available} seat(s) left on this option.")
         return BookingResponse(ok=True, booking=booking, duplicate=duplicate)

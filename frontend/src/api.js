@@ -8,7 +8,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, { signal, body } = {}) {
+async function request(path, { signal, body, headers } = {}) {
   const timeout = AbortSignal.timeout(body ? 120_000 : 12_000);
   const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let response;
@@ -16,7 +16,7 @@ async function request(path, { signal, body } = {}) {
   try {
     response = await fetch(baseUrl + '/api' + path, {
       method: body ? 'POST' : 'GET',
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      headers: body ? { 'Content-Type': 'application/json' } : headers,
       body: body ? JSON.stringify(body) : undefined,
       signal: requestSignal,
     });
@@ -38,7 +38,11 @@ async function request(path, { signal, body } = {}) {
 }
 
 export const api = {
-  chat: (sessionId, message, signal) => request('/chat', { body: { session_id: sessionId, message }, signal }),
+  chat: (sessionId, message, signal, expectedVersion) => request('/chat', {
+    body: { session_id: sessionId, message, expected_version: expectedVersion }, signal,
+  }),
   session: (id, signal) => request('/session/' + encodeURIComponent(id), { signal }),
-  booking: (id, signal) => request('/bookings/' + encodeURIComponent(id), { signal }),
+  booking: (id, signal, sessionId) => request('/bookings/' + encodeURIComponent(id), {
+    signal, headers: sessionId ? { 'X-Session-ID': sessionId } : undefined,
+  }),
 };

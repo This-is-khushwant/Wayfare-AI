@@ -82,8 +82,8 @@ def test_extraction_is_given_the_known_details_and_the_pending_question(db, turn
     stub = StubLLM(structured=[Ex(origin="Jaipur", destination="Delhi", transport_mode="train"), Ex(passenger_count=2)])
     turn(db, stub, "first")
     turn(db, stub, "2")
-    system = stub.calls[1][0].content
-    assert '"origin":"Jaipur"' in system and "just asked the user about: travel_date" in system
+    system, data = stub.calls[1]
+    assert '"origin":"Jaipur"' in data.content and "just asked the user about: travel_date" in system.content
 
 
 def test_extraction_gets_no_known_details_block_for_a_brand_new_session(db, turn):
@@ -165,7 +165,7 @@ def test_a_rejected_new_value_blocks_asks_again_and_keeps_the_old_value(db, turn
 
 def test_issue_is_forgotten_once_the_user_answers(db, turn):
     ready_session(turn, db)
-    stub = StubLLM(structured=[Ex(travel_date="2026-11-20"), Ex(intent="provide_information")])
+    stub = StubLLM(structured=[Ex(travel_date="2026-11-20"), Ex(intent="provide_information", travel_date="2026-11-22")])
     assert turn(db, stub).state.workflow_status is WorkflowStatus.COLLECTING_INFO
     r = turn(db, stub, "keep the 22nd")
     assert r.state.workflow_status is WorkflowStatus.AWAITING_SELECTION and r.state.issues == []

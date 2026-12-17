@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-test('resumes, edits, confirms and retrieves a simulated booking', async ({ page }) => {
+test('resumes, handles a stale review, confirms and retrieves a simulated booking', async ({ page, context }) => {
   await page.addInitScript(() => localStorage.setItem('wayfare.session', 'browser-review'));
   await page.goto('/');
 
@@ -13,31 +13,37 @@ test('resumes, edits, confirms and retrieves a simulated booking', async ({ page
   await composer.press('Enter');
   const review = page.getByRole('region', { name: 'Booking review' });
   await expect(review.getByText('Alex Demo, 30')).toBeVisible();
+  const olderTab = await context.newPage();
+  await olderTab.goto('/');
+  const olderReview = olderTab.getByRole('region', { name: 'Booking review' });
+  await expect(olderReview.getByText('Alex Demo, 30')).toBeVisible();
   await review.getByRole('button', { name: 'Edit passengers' }).click();
   await composer.fill('Casey Demo, 27');
   await page.getByRole('button', { name: 'Send message' }).click();
   await expect(review.getByText('Casey Demo, 27')).toBeVisible();
   await expect(review.getByText('Alex Demo, 30')).toHaveCount(0);
+  await olderReview.getByRole('button', { name: 'Confirm booking' }).click();
+  await expect(olderTab.getByRole('alert')).toContainText('Refresh');
+  await olderTab.getByRole('button', { name: 'Refresh trip' }).click();
+  await expect(olderReview.getByText('Casey Demo, 27')).toBeVisible();
+  await olderTab.close();
   await review.getByRole('button', { name: 'Confirm booking' }).click();
 
   const confirmation = page.getByRole('article', { name: 'Confirmed booking' });
   const bookingId = await confirmation.getByText(/^BK[0-9A-F]{12}$/).textContent();
-  await composer.fill('Confirm booking');
-  const repeat = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === '/api/chat' && response.request().method() === 'POST',
-  );
-  await composer.press('Enter');
-  const response = await repeat;
-  expect(response.ok()).toBe(true);
-  expect((await response.json()).booking_confirmation.booking_id).toBe(bookingId);
-  await expect(confirmation.getByText(bookingId, { exact: true })).toBeVisible();
+  await expect(composer).toBeDisabled();
 
   await page.reload();
   await expect(confirmation.getByText(bookingId, { exact: true })).toBeVisible();
+  await expect(composer).toBeDisabled();
+  await page.getByRole('button', { name: 'New trip' }).click();
+  await expect(composer).toBeEnabled();
+  await expect(confirmation).toHaveCount(0);
   await page.getByRole('button', { name: 'My bookings' }).click();
   const dialog = page.getByRole('dialog', { name: 'My bookings' });
   await dialog.getByRole('button', { name: bookingId }).click();
   await expect(dialog.getByText('Booking confirmed')).toBeVisible();
+  await expect(dialog.getByText('Casey Demo, 27')).toBeVisible();
 });
 
 test('mobile layout lets the user recover their prompt when extraction is unavailable', async ({ page }) => {

@@ -28,7 +28,7 @@ function AgentMark({ small = false }) {
 }
 
 function recordConfirmation(value) {
-  if (value.booking_confirmation) saveBooking(value.booking_confirmation.booking_id);
+  if (value.booking_confirmation) saveBooking(value.booking_confirmation.booking_id, value.session_id);
 }
 
 export default function App() {
@@ -54,6 +54,7 @@ export default function App() {
   async function restore(id, controller) {
     try {
       const value = fromSession(await api.session(id, controller.signal));
+      if (controller.signal.aborted) return;
       setTrip(value);
       recordConfirmation(value);
       setNeedsRefresh(false);
@@ -76,10 +77,11 @@ export default function App() {
 
   useEffect(() => {
     const id = storedSession();
-    if (!id) return;
     const controller = new AbortController();
-    active.current = controller;
-    void restore(id, controller);
+    if (id) {
+      active.current = controller;
+      void restore(id, controller);
+    }
     return () => {
       controller.abort();
       active.current?.abort();
@@ -94,7 +96,7 @@ export default function App() {
 
   async function send(message, fromComposer = false) {
     const value = message.trim();
-    if (!value || active.current || needsRefresh) return;
+    if (!value || active.current || needsRefresh || ['booked', 'booking_conflict'].includes(trip?.workflow_status)) return;
     const id = sessionId || newSessionId();
     const controller = new AbortController();
     active.current = controller;
@@ -105,7 +107,8 @@ export default function App() {
     if (fromComposer) setDraft('');
     append('user', value);
     try {
-      const response = await api.chat(id, value, controller.signal);
+      const response = await api.chat(id, value, controller.signal, trip?.version ?? 0);
+      if (controller.signal.aborted) return;
       setTrip(response);
       recordConfirmation(response);
       const reply = response.results?.length ? response.message.split('\n')[0] : response.message;
@@ -134,7 +137,12 @@ export default function App() {
 
   function startNewTrip() {
     if (active.current) return;
-    if ((messages.length || trip) && !window.confirm('Start a new trip? You can still find confirmed tickets under My bookings.')) return;
+    if (trip?.workflow_status !== 'booked' && (messages.length || trip)) {
+      const message = trip?.workflow_status === 'booking_pending'
+        ? 'The provider may already have booked this ticket. Keep the session ID to check it later. Start a separate trip?'
+        : 'Start a new trip? You can still find confirmed tickets under My bookings.';
+      if (!window.confirm(message)) return;
+    }
     saveSession(null);
     setSessionId(null);
     setTrip(null);
@@ -152,6 +160,11 @@ export default function App() {
 
   const status = trip?.workflow_status;
   const disabled = Boolean(busy) || needsRefresh;
+  const composerLocked = ['booked', 'booking_pending', 'booking_conflict'].includes(status);
+  const placeholder = status === 'booked' ? 'Booking confirmed. Choose New trip to plan another journey.'
+    : status === 'booking_conflict' ? 'This session already holds a ticket. Choose New trip to continue.'
+    : status === 'booking_pending' ? 'Use Retry booking to retrieve your ticket.'
+    : status === 'collecting_passengers' ? 'Enter mock names and ages…' : 'Where are you travelling to?';
   const showingSuggestions = !trip && !messages.length && busy !== 'restore';
   const intro = status ? trip.error_message || resumed[status] || 'Welcome back. You can continue planning your trip.' : hello;
   const showSearchRetry = status === 'search_failed' || status === 'no_results';
@@ -231,13 +244,13 @@ export default function App() {
               <form className="composer-wrap" onSubmit={(event) => { event.preventDefault(); void send(draft, true); }}>
                 <label className="sr-only" htmlFor="trip-prompt">Message your travel assistant</label>
                 <div className="composer">
-                  <textarea id="trip-prompt" ref={composer} rows="1" maxLength={2000} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={status === 'collecting_passengers' ? 'Enter mock names and ages…' : 'Where are you travelling to?'} onKeyDown={(event) => {
+                  <textarea id="trip-prompt" ref={composer} rows="1" maxLength={2000} disabled={composerLocked} value={composerLocked ? '' : draft} onChange={(event) => setDraft(event.target.value)} placeholder={placeholder} onKeyDown={(event) => {
                     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                       event.preventDefault();
                       void send(draft, true);
                     }
                   }} />
-                  <button className="send-button" type="submit" disabled={disabled || !draft.trim()} aria-label="Send message"><ArrowUp size={20} /></button>
+                  <button className="send-button" type="submit" disabled={disabled || composerLocked || !draft.trim()} aria-label="Send message"><ArrowUp size={20} /></button>
                 </div>
                 <div className="composer-hint"><span>Use mock passenger details only.</span>{sessionId && <CopyButton value={sessionId}>Copy session ID</CopyButton>}</div>
               </form>

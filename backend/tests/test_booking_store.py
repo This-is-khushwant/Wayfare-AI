@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 
 from app.domain.travel import TransportMode as M
-from app.mcp_servers.bookings import BookingStore, SeatsUnavailable, ServiceDeparted
+from app.mcp_servers.bookings import BookingStore, SeatsUnavailable, ServiceDeparted, SessionAlreadyBooked
 from app.mcp_servers.contracts import BOOKING_ID_RE, BOOKING_REFERENCE_RE, PassengerDetail
 from app.mcp_servers.inventory import MockInventory
 from app.mcp_servers.places import resolve_place
@@ -45,7 +45,9 @@ def test_booking_ids_and_references_are_unique(store, inventory):
 def test_repeating_a_booking_returns_the_original_and_uses_no_extra_seats(store, inventory):
     o = offer(inventory)
     first, d1 = store.book(session_id="s1", offer=o, passengers=passengers(2), now=FIXED_NOW)
-    second, d2 = store.book(session_id="s1", offer=o, passengers=passengers(1), now=FIXED_NOW)  # even with different details
+    second, d2 = store.book(session_id="s1", offer=o, passengers=passengers(2), now=FIXED_NOW)
+    with pytest.raises(SessionAlreadyBooked):
+        store.book(session_id="s1", offer=o, passengers=passengers(1), now=FIXED_NOW)
     assert (d1, d2) == (False, True) and second.booking_id == first.booking_id and len(second.passengers) == 2
     assert store.booked_seats(o.option.option_id) == 2
 
@@ -66,11 +68,12 @@ def test_departure_blocks_new_bookings_but_preserves_idempotent_recovery(store, 
     assert store.book(session_id="s1", offer=o, passengers=passengers(), now=after_departure) == (first, True)
 
 
-def test_one_session_can_book_different_options(store, inventory):
+def test_one_session_cannot_book_different_options(store, inventory):
     offers = inventory.offers(M.TRAIN, resolve_place("Jaipur").place, resolve_place("Delhi").place, PROVIDER_DAY)
     a, _ = store.book(session_id="s", offer=offers[0], passengers=passengers(), now=FIXED_NOW)
-    b, dup = store.book(session_id="s", offer=offers[1], passengers=passengers(), now=FIXED_NOW)
-    assert not dup and a.booking_id != b.booking_id
+    with pytest.raises(SessionAlreadyBooked, match=a.booking_id):
+        store.book(session_id="s", offer=offers[1], passengers=passengers(), now=FIXED_NOW)
+    assert store.booked_seats(offers[1].option.option_id) == 0
 
 
 def test_cannot_book_more_seats_than_remain_and_nothing_is_stored(store, inventory):

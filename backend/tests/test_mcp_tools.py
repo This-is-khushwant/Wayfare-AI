@@ -325,6 +325,16 @@ def test_a_service_that_has_already_departed_cannot_be_booked(tools, inventory):
     assert e["code"] == "invalid_input" and "departed" in e["message"]
 
 
+def test_booking_horizon_is_enforced_when_booking_by_option_id(tools, inventory, store):
+    from app.domain.travel import TransportMode
+    from app.mcp_servers.places import resolve_place
+
+    day = FIXED_NOW.date() + timedelta(days=366)
+    offer = inventory.offers(TransportMode.TRAIN, resolve_place("Jaipur").place, resolve_place("Delhi").place, day)[0]
+    assert err(book(tools, offer.option.option_id))["code"] == "invalid_input"
+    assert store.booked_seats(offer.option.option_id) == 0
+
+
 def test_cannot_book_more_seats_than_remain(tools, store):
     o = first_train(tools)
     too_many = [{"name": f"P {chr(65 + i)}", "age": 20} for i in range(9)]

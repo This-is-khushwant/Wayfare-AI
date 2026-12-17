@@ -11,6 +11,9 @@ dependencies = [
     "langchain>=1.0",
     "langchain-google-genai>=4.5",
     "langgraph>=1.0",
+    # Earlier SDKs pull in the affected orjson serializer.
+    "langgraph-sdk>=0.4.17",
+    "langsmith>=0.16.12",
     "mcp>=2.3",
     "anyio>=4",
     "tzdata>=2024.1",

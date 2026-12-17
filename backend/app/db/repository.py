@@ -11,12 +11,14 @@ from datetime import UTC, datetime
 from hashlib import sha256
 
 from pydantic import ValidationError
-from sqlalchemy import exists, select, update
+from sqlalchemy import exists, or_, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.agent.state import ConversationState
+from app.agent.schemas import Intent
+from app.agent.state import ConversationState, WorkflowStatus
 from app.db.models import BookingRow, SessionRow, TravelRequestRow
+from app.domain.travel import TravelRequest
 from app.errors import DatabaseError, SessionConflictError
 from app.mcp_servers.contracts import Booking
 
@@ -51,9 +53,30 @@ class SessionRepository:
     def get(self, session_id: str) -> StoredSession | None:
         try:
             row = self._db.get(SessionRow, session_id)
-        except SQLAlchemyError as exc:
+            if row is None:
+                return None
+            stored = _to_stored(row)
+            if stored.state.workflow_status in (WorkflowStatus.BOOKED, WorkflowStatus.BOOKING_PENDING):
+                return stored
+            # Older versions could reopen a completed session. Recover its last ticket
+            # and linked itinerary without overwriting the user's historical checkpoint.
+            historical = self._db.execute(
+                select(BookingRow.booking_json, TravelRequestRow.request_json)
+                .join(TravelRequestRow, BookingRow.request_id == TravelRequestRow.request_id)
+                .where(BookingRow.session_id == session_id)
+                .order_by(BookingRow.created_at.desc(), BookingRow.booking_id.desc()).limit(1)
+            ).first()
+            if historical is None:
+                return stored
+            booking = Booking.model_validate_json(historical.booking_json)
+            state = ConversationState(
+                session_id=session_id, workflow_status=WorkflowStatus.BOOKED, intent=Intent.CONFIRM_BOOKING,
+                travel_request=TravelRequest.model_validate_json(historical.request_json), missing_fields=[],
+                booking_confirmation=booking, selected_option=booking.option, passenger_details=booking.passengers,
+            )
+            return StoredSession(state, stored.version, stored.created_at, stored.updated_at)
+        except (SQLAlchemyError, ValidationError) as exc:
             raise DatabaseError("The database request failed. Please try again.") from exc
-        return _to_stored(row) if row else None
 
     def get_booking(self, booking_id: str) -> Booking | None:
         try:
@@ -96,10 +119,15 @@ class SessionRepository:
         request_row.status = state.workflow_status.value
 
         booking = state.booking_confirmation
-        if booking is None or self._db.get(BookingRow, booking.booking_id) is not None:
+        if booking is None:
             return
         if booking.session_id != state.session_id:
             raise DatabaseError("The booking belongs to a different session.")
+        existing = self._db.get(BookingRow, booking.booking_id)
+        if existing is not None:
+            if existing.session_id != state.session_id or existing.request_id != request_id:
+                raise DatabaseError("This booking is already linked to another trip.")
+            return
         self._db.flush()
         self._db.add(BookingRow(
             booking_id=booking.booking_id, session_id=state.session_id, request_id=request_id,
@@ -131,7 +159,10 @@ class SessionRepository:
 
             result = self._db.execute(
                 update(SessionRow)
-                .where(SessionRow.session_id == state.session_id, SessionRow.version == expected_version)
+                .where(SessionRow.session_id == state.session_id, SessionRow.version == expected_version,
+                       SessionRow.workflow_status.not_in((WorkflowStatus.BOOKED.value, WorkflowStatus.BOOKING_CONFLICT.value)),
+                       or_(SessionRow.workflow_status == WorkflowStatus.BOOKING_PENDING.value,
+                           ~exists().where(BookingRow.session_id == SessionRow.session_id)))
                 .values(
                     state_json=state.model_dump_json(),
                     workflow_status=state.workflow_status.value,

@@ -79,9 +79,10 @@ def test_injection_text_cannot_inject_fields():
 
 
 def test_context_includes_known_request_and_awaiting_field():
-    known = TravelRequest(origin="Jaipur", destination="Delhi")
-    system = build_messages("2", FIXED_NOW, known, awaiting="passenger_count")[0].content
-    assert '"origin":"Jaipur"' in system and "passenger_count" in system
+    known = TravelRequest(origin="Jaipur", destination="Delhi", special_requirements=["Extra luggage"])
+    system, data = build_messages("2", FIXED_NOW, known, awaiting="passenger_count")
+    assert '"origin":"Jaipur"' in data.content and "passenger_count" in system.content
+    assert "Extra luggage" in data.content and "Extra luggage" not in system.content
 
 
 def test_awaiting_field_is_allow_listed():

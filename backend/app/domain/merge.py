@@ -13,7 +13,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from app.domain.travel import TravelRequest
+from app.domain.issues import FieldIssue, IssueCode
+from app.domain.travel import MAX_SPECIAL_REQUIREMENTS, TravelRequest
 from app.domain.validation import CLASSES_BY_MODE
 
 
@@ -35,6 +36,7 @@ class MergeResult(BaseModel):
     changed: list[FieldChange] = []  # fields whose value was replaced (corrections)
     cleared: list[str] = []  # fields explicitly retracted
     dropped: list[DroppedField] = []  # values removed automatically because they became invalid
+    issues: list[FieldIssue] = []
 
     @property
     def any_change(self) -> bool:
@@ -52,6 +54,7 @@ def merge_travel_request(
     added: list[str] = []
     changed: list[FieldChange] = []
     cleared: list[str] = []
+    issues: list[FieldIssue] = []
 
     for field, new in incoming.items():
         old = data[field]
@@ -59,6 +62,13 @@ def merge_travel_request(
             known = {r.casefold() for r in old}
             extra = [r for r in new if r.casefold() not in known]
             if not extra:
+                continue
+            if len(old) + len(extra) > MAX_SPECIAL_REQUIREMENTS:
+                issues.append(FieldIssue(
+                    field=field, code=IssueCode.INVALID_VALUE,
+                    message=f"You can save up to {MAX_SPECIAL_REQUIREMENTS} special requirements. "
+                            "Your previous list was kept.",
+                ))
                 continue
             data[field] = [*old, *extra]
             if old:
@@ -94,4 +104,4 @@ def merge_travel_request(
         added = [f for f in added if f != "travel_class"]
         changed = [c for c in changed if c.field != "travel_class"]
 
-    return MergeResult(request=merged, added=added, changed=changed, cleared=cleared, dropped=dropped)
+    return MergeResult(request=merged, added=added, changed=changed, cleared=cleared, dropped=dropped, issues=issues)

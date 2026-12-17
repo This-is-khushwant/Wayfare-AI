@@ -15,10 +15,14 @@ TRIP = dict(origin="Jaipur", destination="Delhi", transport_mode="train", travel
 @pytest.fixture
 def send(app, client, fixed_clock, tools):
     app.dependency_overrides[get_travel_tools] = lambda: tools
+    versions = {}
 
     def chat(message, sid="phase5", expected=200):
-        response = client.post("/api/chat", json={"session_id": sid, "message": message})
+        response = client.post("/api/chat", json={"session_id": sid, "message": message,
+                                                  "expected_version": versions.get(sid, 0)})
         assert response.status_code == expected, response.text
+        if response.is_success:
+            versions[sid] = response.json()["version"]
         return response.json()
 
     return chat
@@ -60,7 +64,14 @@ def test_full_flow_with_ranked_results_and_multiple_passenger_turns(send, use_ll
     assert [p["name"] for p in booking["passengers"]] == ["Alex Demo", "Casey Demo"]
     assert send("Confirm booking")["booking_confirmation"] == booking
     assert store.booked_seats(chosen["option_id"]) == 2
-    assert client.get(f"/api/bookings/{booking['booking_id']}").json() == booking
+    path = f"/api/bookings/{booking['booking_id']}"
+    receipt = client.get(path, headers={"X-Session-ID": "phase5"})
+    assert receipt.json() == {key: value for key, value in booking.items() if key != "session_id"}
+    assert receipt.headers["cache-control"] == "no-store"
+    for headers in ({}, {"X-Session-ID": "another"}):
+        public = client.get(path, headers=headers).json()
+        assert public["booking_id"] == booking["booking_id"]
+        assert "passengers" not in public and "session_id" not in public
     assert booking["booking_reference"] in send("Booking status")["message"]
     assert "couldn’t find" in send(f"Booking status {booking['booking_id']}", sid="another")["message"]
     assert client.get("/api/bookings/BK000000000000").status_code == 404
@@ -95,6 +106,54 @@ def test_correction_invalidates_the_old_review(send, use_llm, store):
     assert all(o["option_id"] != chosen["option_id"] for o in result["results"])
     assert "booking_confirmation" not in send("Confirm booking")
     assert store.booked_seats(chosen["option_id"]) == 0
+
+
+def test_confirmed_session_stays_read_only_after_reload(send, use_llm, client, store):
+    chosen, _ = review(send, use_llm)
+    confirmed = send("Confirm booking")
+    snapshot = client.get("/api/session/phase5").json()
+    for message in ("Search again", "Change passengers", "Decline booking", "Select option 2",
+                    "Change the destination to Mumbai", "Book another trip", "Confirm booking", "Booking status"):
+        result = send(message)
+        assert result["workflow_status"] == "booked"
+        assert result["booking_confirmation"] == confirmed["booking_confirmation"]
+        assert result["version"] == snapshot["version"]
+    assert client.get("/api/session/phase5").json() == snapshot
+    assert store.booked_seats(chosen["option_id"]) == 2
+    use_llm(StubLLM(structured=[Ex(**TRIP)]))
+    assert send("Book another trip", sid="next-trip")["workflow_status"] == "awaiting_selection"
+
+
+def test_stale_browser_review_cannot_confirm_new_passengers(send, use_llm, client, store):
+    chosen, first = review(send, use_llm)
+    send("Change passengers")
+    current = send("Robin Demo, 22; Casey Demo, 27")
+    body = {"session_id": "phase5", "message": "Confirm booking", "expected_version": first["version"]}
+    assert client.post("/api/chat", json={"session_id": "phase5", "message": "Confirm booking"}).status_code == 409
+    assert client.post("/api/chat", json=body).status_code == 409
+    assert store.booked_seats(chosen["option_id"]) == 0
+    booked = client.post("/api/chat", json={**body, "expected_version": current["version"]}).json()
+    assert booked["booking_confirmation"]["passengers"][0]["name"] == "Robin Demo"
+
+
+def test_search_retry_does_not_reinstate_an_invalid_correction(send, use_llm):
+    review(send, use_llm)
+    use_llm(StubLLM(structured=[Ex(passenger_count=20), Ex(passenger_count=1)]))
+    assert send("Actually for 20")["workflow_status"] == "collecting_info"
+    assert send("Search again")["workflow_status"] == "collecting_info"
+    assert send("Just one passenger")["workflow_status"] == "awaiting_selection"
+
+
+def test_duplicate_with_different_passengers_cannot_complete_the_current_review(send, use_llm, tools, store):
+    from app.mcp_servers.contracts import PassengerDetail
+
+    chosen, _ = review(send, use_llm)
+    tools.book_ticket(session_id="phase5", option_id=chosen["option_id"],
+                      passengers=[PassengerDetail(name="Other Demo", age=25)], user_confirmed=True)
+    result = send("Confirm booking")
+    assert result["workflow_status"] == "booking_conflict" and "booking_confirmation" not in result
+    assert send("Search again")["workflow_status"] == "booking_conflict"
+    assert store.booked_seats(chosen["option_id"]) == 1
 
 
 def test_tool_failure_keeps_request_and_search_can_be_retried(send, use_llm, tools, monkeypatch):
@@ -146,6 +205,25 @@ def test_booking_timeout_recovers_same_booking_after_session_database_reopens(
     assert "existing booking" in recovered["message"]
     assert store.booked_seats(option["option_id"]) == 2
     app.state.database.dispose()
+
+
+def test_provider_receipt_must_match_review_even_if_marked_duplicate(send, use_llm, tools, store, monkeypatch):
+    chosen, _ = review(send, use_llm)
+    book = tools.book_ticket
+
+    def inconsistent_receipt(**kwargs):
+        response = book(**kwargs)
+        option = response.booking.option.model_copy(update={"destination": "Mumbai"})
+        booking = response.booking.model_copy(update={"option": option})
+        return response.model_copy(update={"booking": booking, "duplicate": True})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tools, "book_ticket", inconsistent_receipt)
+        result = send("Confirm booking")
+    assert result["workflow_status"] == "booking_pending" and "booking_confirmation" not in result
+    assert send("Change passengers")["workflow_status"] == "booking_pending"
+    assert send("Retry booking")["booking_confirmation"]["option"]["destination"] == chosen["destination"]
+    assert store.booked_seats(chosen["option_id"]) == 2
 
 
 def test_stale_review_conflict_cannot_reach_the_booking_tool(send, use_llm, app, store, monkeypatch, tmp_path):

@@ -19,6 +19,7 @@ class WorkflowStatus(StrEnum):
     COLLECTING_PASSENGERS = "collecting_passengers"
     AWAITING_CONFIRMATION = "awaiting_confirmation"
     BOOKING_PENDING = "booking_pending"
+    BOOKING_CONFLICT = "booking_conflict"
     BOOKED = "booked"
 
 
